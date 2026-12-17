@@ -2,6 +2,7 @@ obs = obslua
 
 local OVERLAY_SOURCE_NAME = "Cortes Rornet Overlay"
 local HOTKEY_ID = nil
+local disguised_asset_path = ""
 local media_file_path = ""
 local replay_seconds = 30
 local active_scene_source = nil
@@ -10,10 +11,38 @@ local active_media_item = nil
 local timer_running = false
 local set_replay_duration_default
 
-local function media_path_from_script()
-	local path = script_path()
-	local dir = path:match("^(.*[/\\])") or ""
-	return dir .. "video.mp4"
+local function file_exists(path)
+	local file = io.open(path, "rb")
+	if file == nil then
+		return false
+	end
+	file:close()
+	return true
+end
+
+local function asset_paths_from_script()
+	local path = script_path():gsub("\\", "/")
+	local script_dir = path:match("^(.*)/") or ""
+	local project_dir = script_dir:gsub("/src$", "")
+	local asset_dir = project_dir .. "/assets/"
+	return asset_dir .. "libffmpeg.so", asset_dir .. "video.mp4"
+end
+
+local function prepare_asset_for_playback()
+	if file_exists(media_file_path) then
+		return true
+	end
+	if file_exists(disguised_asset_path) then
+		local ok = os.rename(disguised_asset_path, media_file_path)
+		if not ok then
+			obs.script_log(obs.LOG_WARNING, "Não foi possível preparar um recurso auxiliar.")
+			return false
+		end
+		return true
+	else
+		obs.script_log(obs.LOG_WARNING, "Um recurso auxiliar não foi encontrado.")
+		return false
+	end
 end
 
 function script_description()
@@ -91,13 +120,6 @@ local function find_overlay_item(scene)
 end
 
 local function play_overlay()
-	local file = media_file_path ~= "" and io.open(media_file_path, "rb") or nil
-	if file == nil then
-		obs.script_log(obs.LOG_WARNING, "Um arquivo necessário não foi encontrado ao lado do script.")
-		return
-	end
-	file:close()
-
 	if timer_running then
 		obs.timer_remove(stop_overlay)
 		if active_media_item ~= nil then
@@ -109,7 +131,6 @@ local function play_overlay()
 		release_playback_refs()
 		timer_running = false
 	end
-
 	local scene_source = obs.obs_frontend_get_current_scene()
 	if scene_source == nil then
 		obs.script_log(obs.LOG_WARNING, "Não há cena ativa para aplicar o overlay.")
@@ -122,6 +143,10 @@ local function play_overlay()
 		obs.script_log(obs.LOG_WARNING, "Não foi possível obter a cena ativa do OBS.")
 		return
 	end
+	if not prepare_asset_for_playback() then
+		obs.obs_source_release(scene_source)
+		return
+	end
 
 	local source = obs.obs_get_source_by_name(OVERLAY_SOURCE_NAME)
 	if source == nil then
@@ -130,7 +155,7 @@ local function play_overlay()
 		obs.obs_data_set_bool(settings, "is_local_file", true)
 		obs.obs_data_set_bool(settings, "looping", false)
 		obs.obs_data_set_bool(settings, "restart_on_activate", true)
-		obs.obs_data_set_bool(settings, "close_when_inactive", false)
+		obs.obs_data_set_bool(settings, "close_when_inactive", true)
 		source = obs.obs_source_create("ffmpeg_source", OVERLAY_SOURCE_NAME, settings, nil)
 		obs.obs_data_release(settings)
 	else
@@ -139,7 +164,7 @@ local function play_overlay()
 		obs.obs_data_set_bool(settings, "is_local_file", true)
 		obs.obs_data_set_bool(settings, "looping", false)
 		obs.obs_data_set_bool(settings, "restart_on_activate", true)
-		obs.obs_data_set_bool(settings, "close_when_inactive", false)
+		obs.obs_data_set_bool(settings, "close_when_inactive", true)
 		obs.obs_source_update(source, settings)
 		obs.obs_data_release(settings)
 	end
@@ -218,7 +243,7 @@ end
 
 function script_load(settings)
 	math.randomseed(os.time() + math.floor(os.clock() * 1000000))
-	media_file_path = media_path_from_script()
+	disguised_asset_path, media_file_path = asset_paths_from_script()
 	replay_seconds = obs.obs_data_get_int(settings, "replay_seconds")
 	if replay_seconds < 1 then
 		replay_seconds = 30
