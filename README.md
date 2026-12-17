@@ -1,33 +1,22 @@
 # Cortes Rornet Replay
 
-Script Lua para OBS Studio. Um atalho salva o replay buffer e, em 10% das vezes, coloca `video.mp4` por 1 segundo sobre a cena ativa. O arquivo de vídeo fica fora do pacote e do repositório.
+Script Lua para OBS Studio. O atalho salva o Replay Buffer e define como padrão a duração de 30 segundos no perfil atual do OBS. O script funciona em Windows e Linux, sem binário específico de arquitetura.
 
-## Requisitos
+## Instalação manual
 
-- OBS Studio com suporte a scripts Lua (OBS 28 ou mais recente recomendado).
-- Replay Buffer ativado no OBS e configurado para **30 segundos**.
-- Um arquivo `video.mp4` ao lado de `rornet-replay.lua`, ou outro caminho selecionado nas propriedades do script.
+1. Extraia o pacote em uma pasta permanente.
+2. No OBS, abra **Ferramentas → Scripts**, clique em **+** e selecione `src/rornet-replay.lua`.
+3. Nas propriedades do script, escolha a duração desejada. O padrão é **30 segundos**.
+4. Em **Configurações → Saída**, ative o Replay Buffer. O script grava a duração escolhida no perfil ativo.
+5. Se o Replay Buffer já estava iniciado, pare e inicie-o novamente para aplicar a configuração. Não é necessário reiniciar o OBS.
+6. Em **Configurações → Teclas de atalho**, escolha uma tecla para **Cortes Rornet: salvar replay**.
 
-O script usa o Replay Buffer do OBS. Para garantir um clipe de 30 segundos, abra **Configurações → Saída → Replay Buffer**, ative-o e defina o tempo máximo do replay para **30 s**. Inicie o Replay Buffer antes de usar o atalho e aguarde 30 segundos para preencher o buffer.
+## Instalador para Windows
 
-## Instalação
+Extraia `CortesRornet-Installer.zip` e execute `Instalar.cmd`. O instalador copia os arquivos para `%APPDATA%\obs-studio\scripts\CortesRornet`. Depois, carregue `rornet-replay.lua` uma vez em **Ferramentas → Scripts** no OBS. Não é necessário reiniciar o OBS.
 
-1. Baixe `rornet-replay.zip` na página de Releases e extraia o arquivo.
-2. Mantenha `rornet-replay.lua` e seu `video.mp4` na mesma pasta. O ZIP não contém vídeo.
-3. No OBS, abra **Ferramentas → Scripts**, clique em `+` e selecione `rornet-replay.lua`.
-4. Na lista de scripts, confirme o caminho do arquivo de vídeo. Você também pode escolher `video.mp4` nas propriedades do script.
-5. Abra **Configurações → Teclas de atalho** e defina uma tecla para **Cortes Rornet: salvar replay e sortear vídeo**.
-6. Ative o Replay Buffer. Ao apertar a tecla, o OBS salva o replay e o script faz o sorteio de 10%; quando sorteado, o vídeo aparece na cena ativa por 1 segundo e é ocultado e parado.
+## Build
 
-O script é Lua e pode ser usado nas versões Windows e Linux do OBS; não há binário nativo nem dependência de arquitetura. O pacote é montado no container Debian do Ligma.
-
-## Arquivos
-
-- `rornet-replay.lua` — script do OBS.
-- `build-release.sh` — cria `dist/rornet-replay.zip` sem incluir `video.mp4`.
-
-## Limitações
-
-- O replay salvo respeita as configurações do Replay Buffer do OBS. Configure 30 s conforme os passos acima.
-- Se o Replay Buffer estiver desligado, o atalho não salva nem inicia o sorteio.
-- O vídeo cobre a tela inteira por 1 segundo. Ele é adicionado à cena ativa como uma fonte de mídia oculta após o término.
+- `build-release.sh` gera o pacote público `dist/rornet-replay.zip`.
+- `build-installer.sh` gera `dist/CortesRornet-Installer.zip` para instalação local.
+- Os pacotes são montados no container Debian do Ligma.

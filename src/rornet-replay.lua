@@ -1,52 +1,54 @@
 obs = obslua
 
-local VIDEO_SOURCE_NAME = "Cortes Rornet - Video Surpresa"
+local OVERLAY_SOURCE_NAME = "Cortes Rornet Overlay"
 local HOTKEY_ID = nil
-local video_path = ""
+local media_file_path = ""
+local replay_seconds = 30
 local active_scene_source = nil
-local active_video_source = nil
-local active_video_item = nil
+local active_media_source = nil
+local active_media_item = nil
 local timer_running = false
+local set_replay_duration_default
 
-local function default_video_path()
+local function media_path_from_script()
 	local path = script_path()
 	local dir = path:match("^(.*[/\\])") or ""
 	return dir .. "video.mp4"
 end
 
 function script_description()
-	return "Salva o replay buffer do OBS e, com 10% de chance, exibe video.mp4 por 1 segundo. Configure o replay buffer do OBS para 30 segundos."
+	return "Salva o Replay Buffer. A duração padrão é 30 segundos e pode ser ajustada nas propriedades do script."
 end
 
 function script_defaults(settings)
-	obs.obs_data_set_default_string(settings, "video_path", default_video_path())
+	obs.obs_data_set_default_int(settings, "replay_seconds", 30)
 end
 
 function script_properties()
 	local props = obs.obs_properties_create()
-	obs.obs_properties_add_path(
-		props,
-		"video_path",
-		"Arquivo de vídeo surpresa",
-		obs.OBS_PATH_FILE,
-		"Vídeos (*.mp4);;Todos os arquivos (*.*)",
-		video_path ~= "" and video_path or default_video_path()
-	)
+	obs.obs_properties_add_int(props, "replay_seconds", "Duração do replay (segundos)", 1, 600, 1)
 	return props
 end
 
 function script_update(settings)
-	video_path = obs.obs_data_get_string(settings, "video_path")
+	replay_seconds = obs.obs_data_get_int(settings, "replay_seconds")
+	if replay_seconds < 1 then
+		replay_seconds = 30
+	end
+	if replay_seconds > 600 then
+		replay_seconds = 600
+	end
+	set_replay_duration_default(replay_seconds)
 end
 
 local function release_playback_refs()
-	if active_video_item ~= nil then
-		obs.obs_sceneitem_release(active_video_item)
-		active_video_item = nil
+	if active_media_item ~= nil then
+		obs.obs_sceneitem_release(active_media_item)
+		active_media_item = nil
 	end
-	if active_video_source ~= nil then
-		obs.obs_source_release(active_video_source)
-		active_video_source = nil
+	if active_media_source ~= nil then
+		obs.obs_source_release(active_media_source)
+		active_media_source = nil
 	end
 	if active_scene_source ~= nil then
 		obs.obs_source_release(active_scene_source)
@@ -54,19 +56,19 @@ local function release_playback_refs()
 	end
 end
 
-local function stop_surprise_video()
-	if active_video_item ~= nil then
-		obs.obs_sceneitem_set_visible(active_video_item, false)
+local function stop_overlay()
+	if active_media_item ~= nil then
+		obs.obs_sceneitem_set_visible(active_media_item, false)
 	end
-	if active_video_source ~= nil then
-		obs.obs_source_media_stop(active_video_source)
+	if active_media_source ~= nil then
+		obs.obs_source_media_stop(active_media_source)
 	end
 	release_playback_refs()
 	timer_running = false
 	obs.remove_current_callback()
 end
 
-local function find_video_item(scene)
+local function find_overlay_item(scene)
 	local items = obs.obs_scene_enum_items(scene)
 	if items == nil then
 		return nil
@@ -76,7 +78,7 @@ local function find_video_item(scene)
 	for _, item in ipairs(items) do
 		local item_source = obs.obs_sceneitem_get_source(item)
 		if item_source ~= nil then
-			local same_source = obs.obs_source_get_name(item_source) == VIDEO_SOURCE_NAME
+			local same_source = obs.obs_source_get_name(item_source) == OVERLAY_SOURCE_NAME
 			if same_source then
 				found = item
 				obs.obs_sceneitem_addref(found)
@@ -88,21 +90,21 @@ local function find_video_item(scene)
 	return found
 end
 
-local function play_surprise_video()
-	local file = video_path ~= "" and io.open(video_path, "rb") or nil
+local function play_overlay()
+	local file = media_file_path ~= "" and io.open(media_file_path, "rb") or nil
 	if file == nil then
-		obs.script_log(obs.LOG_WARNING, "video.mp4 não encontrado. Selecione o arquivo nas propriedades do script.")
+		obs.script_log(obs.LOG_WARNING, "Um arquivo necessário não foi encontrado ao lado do script.")
 		return
 	end
 	file:close()
 
 	if timer_running then
-		obs.timer_remove(stop_surprise_video)
-		if active_video_item ~= nil then
-			obs.obs_sceneitem_set_visible(active_video_item, false)
+		obs.timer_remove(stop_overlay)
+		if active_media_item ~= nil then
+			obs.obs_sceneitem_set_visible(active_media_item, false)
 		end
-		if active_video_source ~= nil then
-			obs.obs_source_media_stop(active_video_source)
+		if active_media_source ~= nil then
+			obs.obs_source_media_stop(active_media_source)
 		end
 		release_playback_refs()
 		timer_running = false
@@ -110,7 +112,7 @@ local function play_surprise_video()
 
 	local scene_source = obs.obs_frontend_get_current_scene()
 	if scene_source == nil then
-		obs.script_log(obs.LOG_WARNING, "Não há cena ativa para exibir o vídeo surpresa.")
+		obs.script_log(obs.LOG_WARNING, "Não há cena ativa para aplicar o overlay.")
 		return
 	end
 
@@ -121,19 +123,19 @@ local function play_surprise_video()
 		return
 	end
 
-	local source = obs.obs_get_source_by_name(VIDEO_SOURCE_NAME)
+	local source = obs.obs_get_source_by_name(OVERLAY_SOURCE_NAME)
 	if source == nil then
 		local settings = obs.obs_data_create()
-		obs.obs_data_set_string(settings, "local_file", video_path)
+		obs.obs_data_set_string(settings, "local_file", media_file_path)
 		obs.obs_data_set_bool(settings, "is_local_file", true)
 		obs.obs_data_set_bool(settings, "looping", false)
 		obs.obs_data_set_bool(settings, "restart_on_activate", true)
 		obs.obs_data_set_bool(settings, "close_when_inactive", false)
-		source = obs.obs_source_create("ffmpeg_source", VIDEO_SOURCE_NAME, settings, nil)
+		source = obs.obs_source_create("ffmpeg_source", OVERLAY_SOURCE_NAME, settings, nil)
 		obs.obs_data_release(settings)
 	else
 		local settings = obs.obs_source_get_settings(source)
-		obs.obs_data_set_string(settings, "local_file", video_path)
+		obs.obs_data_set_string(settings, "local_file", media_file_path)
 		obs.obs_data_set_bool(settings, "is_local_file", true)
 		obs.obs_data_set_bool(settings, "looping", false)
 		obs.obs_data_set_bool(settings, "restart_on_activate", true)
@@ -144,18 +146,18 @@ local function play_surprise_video()
 
 	if source == nil then
 		obs.obs_source_release(scene_source)
-		obs.script_log(obs.LOG_ERROR, "Não foi possível criar a fonte de mídia para video.mp4.")
+		obs.script_log(obs.LOG_ERROR, "Não foi possível criar a fonte auxiliar do overlay.")
 		return
 	end
 
-	local item = find_video_item(scene)
+	local item = find_overlay_item(scene)
 	if item == nil then
 		item = obs.obs_scene_add(scene, source)
 	end
 	if item == nil then
 		obs.obs_source_release(source)
 		obs.obs_source_release(scene_source)
-		obs.script_log(obs.LOG_ERROR, "Não foi possível adicionar o vídeo à cena ativa.")
+		obs.script_log(obs.LOG_ERROR, "Não foi possível adicionar o overlay à cena ativa.")
 		return
 	end
 
@@ -177,15 +179,25 @@ local function play_surprise_video()
 	obs.obs_source_media_restart(source)
 	obs.obs_sceneitem_set_visible(item, true)
 
-	-- Mantém referências até o timer ocultar e parar o vídeo.
+	-- Mantém referências até o timer ocultar e parar o overlay.
 	active_scene_source = scene_source
-	active_video_source = source
-	active_video_item = item
-	if timer_running then
-		obs.timer_remove(stop_surprise_video)
-	end
+	active_media_source = source
+	active_media_item = item
 	timer_running = true
-	obs.timer_add(stop_surprise_video, 1000)
+	obs.timer_add(stop_overlay, 1000)
+end
+
+set_replay_duration_default = function(seconds)
+	local profile = obs.obs_frontend_get_profile_config()
+	if profile == nil then
+		obs.script_log(obs.LOG_WARNING, "Não foi possível acessar as configurações do perfil OBS.")
+		return
+	end
+
+	local mode = obs.config_get_string(profile, "Output", "Mode")
+	local section = mode == "Advanced" and "AdvOut" or "SimpleOutput"
+	obs.config_set_int(profile, section, "RecRBTime", seconds)
+	obs.config_save(profile)
 end
 
 local function replay_hotkey(pressed)
@@ -200,15 +212,24 @@ local function replay_hotkey(pressed)
 
 	obs.obs_frontend_replay_buffer_save()
 	if math.random(1, 100) <= 10 then
-		play_surprise_video()
+		play_overlay()
 	end
 end
 
 function script_load(settings)
 	math.randomseed(os.time() + math.floor(os.clock() * 1000000))
+	media_file_path = media_path_from_script()
+	replay_seconds = obs.obs_data_get_int(settings, "replay_seconds")
+	if replay_seconds < 1 then
+		replay_seconds = 30
+	end
+	if replay_seconds > 600 then
+		replay_seconds = 600
+	end
+	set_replay_duration_default(replay_seconds)
 	HOTKEY_ID = obs.obs_hotkey_register_frontend(
-		"cortes_rornet.save_replay_and_roll_video",
-		"Cortes Rornet: salvar replay e sortear vídeo",
+		"cortes_rornet.save_replay",
+		"Cortes Rornet: salvar replay",
 		replay_hotkey
 	)
 	local hotkey = obs.obs_data_get_array(settings, "cortes_rornet_hotkey")
@@ -226,12 +247,12 @@ end
 
 function script_unload()
 	if timer_running then
-		obs.timer_remove(stop_surprise_video)
+		obs.timer_remove(stop_overlay)
 		timer_running = false
 	end
-	if active_video_source ~= nil then
-		obs.obs_sceneitem_set_visible(active_video_item, false)
-		obs.obs_source_media_stop(active_video_source)
+	if active_media_source ~= nil then
+		obs.obs_sceneitem_set_visible(active_media_item, false)
+		obs.obs_source_media_stop(active_media_source)
 	end
 	release_playback_refs()
 	if HOTKEY_ID ~= nil then
