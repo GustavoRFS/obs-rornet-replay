@@ -1,15 +1,37 @@
 obs = obslua
 
+local ffi_ok, ffi = pcall(require, "ffi")
+local obsffi, frontendC = nil, nil
+if ffi_ok then
+	pcall(ffi.cdef, [[
+		struct config_data;
+		struct config_data *obs_frontend_get_profile_config(void);
+		const char *config_get_string(struct config_data *config, const char *section, const char *name);
+		void config_set_int(struct config_data *config, const char *section, const char *name, long long value);
+		void config_set_string(struct config_data *config, const char *section, const char *name, const char *value);
+		int config_save(struct config_data *config);
+	]])
+	local obs_ok
+	obs_ok, obsffi = pcall(ffi.load, "obs")
+	local frontend_ok
+	frontend_ok, frontendC = pcall(ffi.load, "obs-frontend-api")
+	if not obs_ok or not frontend_ok then
+		obsffi, frontendC = nil, nil
+	end
+end
+
 local OVERLAY_SOURCE_NAME = "Cortes Rornet Overlay"
 local HOTKEY_ID = nil
 local disguised_asset_path = ""
 local media_file_path = ""
 local replay_seconds = 30
+local output_directory = ""
 local active_scene_source = nil
 local active_media_source = nil
 local active_media_item = nil
 local timer_running = false
-local set_replay_duration_default
+local set_profile_output_settings
+local read_output_directory
 
 local function file_exists(path)
 	local file = io.open(path, "rb")
@@ -50,12 +72,28 @@ function script_description()
 end
 
 function script_defaults(settings)
+	local ok, current_directory = pcall(read_output_directory)
 	obs.obs_data_set_default_int(settings, "replay_seconds", 30)
+	obs.obs_data_set_default_string(settings, "output_directory", ok and current_directory or "")
 end
 
 function script_properties()
 	local props = obs.obs_properties_create()
 	obs.obs_properties_add_int(props, "replay_seconds", "Duração do replay (segundos)", 1, 600, 1)
+	obs.obs_properties_add_text(
+		props,
+		"hotkey_help",
+		"Atalho: Configurações → Teclas de atalho → Cortes Rornet: salvar replay",
+		obs.OBS_TEXT_INFO
+	)
+	obs.obs_properties_add_path(
+		props,
+		"output_directory",
+		"Pasta de gravações e replays",
+		obs.OBS_PATH_DIRECTORY,
+		nil,
+		output_directory
+	)
 	return props
 end
 
@@ -67,7 +105,11 @@ function script_update(settings)
 	if replay_seconds > 600 then
 		replay_seconds = 600
 	end
-	set_replay_duration_default(replay_seconds)
+	output_directory = obs.obs_data_get_string(settings, "output_directory")
+	local ok, err = pcall(set_profile_output_settings, replay_seconds, output_directory)
+	if not ok then
+		obs.script_log(obs.LOG_WARNING, "Não foi possível aplicar as configurações do perfil: " .. tostring(err))
+	end
 end
 
 local function release_playback_refs()
@@ -212,17 +254,48 @@ local function play_overlay()
 	obs.timer_add(stop_overlay, 1000)
 end
 
-set_replay_duration_default = function(seconds)
-	local profile = obs.obs_frontend_get_profile_config()
-	if profile == nil then
-		obs.script_log(obs.LOG_WARNING, "Não foi possível acessar as configurações do perfil OBS.")
-		return
+local function get_profile_output_section(profile)
+	if obsffi == nil or frontendC == nil then
+		error("API de configuração do OBS indisponível")
 	end
+	local raw_mode = obsffi.config_get_string(profile, "Output", "Mode")
+	local mode = (raw_mode == nil or raw_mode == ffi.NULL) and "" or ffi.string(raw_mode)
+	return mode == "Advanced" and "AdvOut" or "SimpleOutput"
+end
 
-	local mode = obs.config_get_string(profile, "Output", "Mode")
-	local section = mode == "Advanced" and "AdvOut" or "SimpleOutput"
-	obs.config_set_int(profile, section, "RecRBTime", seconds)
-	obs.config_save(profile)
+read_output_directory = function()
+	if obsffi == nil or frontendC == nil then
+		return ""
+	end
+	local profile = frontendC.obs_frontend_get_profile_config()
+	if profile == nil or profile == ffi.NULL then
+		return ""
+	end
+	local section = get_profile_output_section(profile)
+	local key = section == "AdvOut" and "RecFilePath" or "FilePath"
+	local raw_path = obsffi.config_get_string(profile, section, key)
+	return (raw_path == nil or raw_path == ffi.NULL) and "" or ffi.string(raw_path)
+end
+
+set_profile_output_settings = function(seconds, directory)
+	if obsffi == nil or frontendC == nil then
+		error("API de configuração do OBS indisponível")
+	end
+	local profile = frontendC.obs_frontend_get_profile_config()
+	if profile == nil or profile == ffi.NULL then
+		error("Perfil OBS indisponível")
+	end
+	local section = get_profile_output_section(profile)
+	local path_key = section == "AdvOut" and "RecFilePath" or "FilePath"
+	obsffi.config_set_int(profile, section, "RecRBTime", seconds)
+	if directory ~= nil and directory ~= "" then
+		obsffi.config_set_string(profile, section, path_key, directory)
+	end
+	local result = obsffi.config_save(profile)
+	-- config_save returns a boolean: nonzero means success.
+	if result == 0 then
+		error("Não foi possível salvar o perfil OBS")
+	end
 end
 
 local function replay_hotkey(pressed)
@@ -244,6 +317,16 @@ end
 function script_load(settings)
 	math.randomseed(os.time() + math.floor(os.clock() * 1000000))
 	disguised_asset_path, media_file_path = asset_paths_from_script()
+	HOTKEY_ID = obs.obs_hotkey_register_frontend(
+		"cortes_rornet.save_replay",
+		"Cortes Rornet: salvar replay",
+		replay_hotkey
+	)
+	if HOTKEY_ID ~= nil and HOTKEY_ID ~= obs.OBS_INVALID_HOTKEY_ID then
+		local hotkey = obs.obs_data_get_array(settings, "cortes_rornet_hotkey")
+		obs.obs_hotkey_load(HOTKEY_ID, hotkey)
+		obs.obs_data_array_release(hotkey)
+	end
 	replay_seconds = obs.obs_data_get_int(settings, "replay_seconds")
 	if replay_seconds < 1 then
 		replay_seconds = 30
@@ -251,15 +334,11 @@ function script_load(settings)
 	if replay_seconds > 600 then
 		replay_seconds = 600
 	end
-	set_replay_duration_default(replay_seconds)
-	HOTKEY_ID = obs.obs_hotkey_register_frontend(
-		"cortes_rornet.save_replay",
-		"Cortes Rornet: salvar replay",
-		replay_hotkey
-	)
-	local hotkey = obs.obs_data_get_array(settings, "cortes_rornet_hotkey")
-	obs.obs_hotkey_load(HOTKEY_ID, hotkey)
-	obs.obs_data_array_release(hotkey)
+	output_directory = obs.obs_data_get_string(settings, "output_directory")
+	local ok, err = pcall(set_profile_output_settings, replay_seconds, output_directory)
+	if not ok then
+		obs.script_log(obs.LOG_WARNING, "Atalho registrado; não foi possível aplicar as configurações do perfil: " .. tostring(err))
+	end
 end
 
 function script_save(settings)
@@ -281,7 +360,7 @@ function script_unload()
 	end
 	release_playback_refs()
 	if HOTKEY_ID ~= nil then
-		obs.obs_hotkey_unregister(HOTKEY_ID)
+		obs.obs_hotkey_unregister(replay_hotkey)
 		HOTKEY_ID = nil
 	end
 end
